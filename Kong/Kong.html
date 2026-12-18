@@ -195,9 +195,32 @@ function flush() {
    are built once into their own VBO and drawn in a single call per frame. */
 const staticVBO = gl.createBuffer();
 let staticCount = 0;
+/* Rivet gaps: on the rivet stage the girders are always drawn with a gap
+   (g.gaps) at each rivet, and the rivet plug is drawn over it every frame.
+   Pulling a rivet just stops drawing the plug, so the cached girders never
+   need rebuilding. Physically a gap is only open once its rivet is gone
+   (g.holes, checked by surfaceBelow). */
+const HOLE_HALF = 10;
+function holeAt(g, x, margin) {
+  if (!g || !g.holes) return false;
+  const m = HOLE_HALF + (margin || 0);
+  for (const h of g.holes) if (Math.abs(x - h) < m) return true;
+  return false;
+}
+function drawGirderWithHoles(g) {
+  if (!g.gaps || !g.gaps.length) { drawGirder(g); return; }
+  const cuts = g.gaps.slice().sort((a, b) => a - b);
+  let x = g.x1;
+  for (const h of cuts) {
+    const end = h - HOLE_HALF;
+    if (end - x > 2) drawGirder(Girder(x, g.yAt(x), end, g.yAt(end)));
+    x = h + HOLE_HALF;
+  }
+  if (g.x2 - x > 2) drawGirder(Girder(x, g.yAt(x), g.x2, g.yAt(g.x2)));
+}
 function buildStatic() {
   qn = 0;
-  for (const g of girders) drawGirder(g);
+  for (const g of girders) drawGirderWithHoles(g);
   if (activeLayout.style === 4) {
     for (const gi of activeLayout.endCappedGirders) {
       const g = girders[gi];
@@ -233,8 +256,11 @@ function drawFallingChunks() {
   const t = G.collapseTime;
   for (const gi of activeLayout.rivetGirders) {
     const g = girders[gi];
-    rect(activeLayout.centralLeft, g.yAt(activeLayout.centralLeft),
-      activeLayout.centralRight - activeLayout.centralLeft, GIRDER_H, COL.black);
+    // paint over the cached girder with the sky colour at that height
+    const gy = g.yAt(activeLayout.centralLeft);
+    const T = theme();
+    rect(activeLayout.centralLeft - 1, gy, activeLayout.centralRight - activeLayout.centralLeft + 2,
+      GIRDER_H + 9, mix(T.top, T.bottom, Math.min(1, (gy + 10) / VH)));
     const age = Math.max(0, t - (4 - gi) * 7);
     const drop = Math.min(VH + 60, age * age * 0.012);
     drawGirder(Girder(
@@ -353,7 +379,25 @@ const KEYMAP = {
   ArrowUp:'up', KeyW:'up', ArrowDown:'down', KeyS:'down',
   Space:'jump', KeyZ:'jump', KeyJ:'jump', Enter:'start', NumpadEnter:'start', KeyM:'mute', KeyP:'pause'
 };
+/* Debug: 1-4 (top row or numpad) jumps straight into that level, from any screen. */
+function debugStartLevel(n) {
+  if (n < 1 || n > levelLayouts.length) return;
+  if (G.mode === 'title' || G.mode === 'gameover' || G.mode === 'win') resetLevel(true);
+  G.level = n;
+  G.difficulty = 1 + n * 0.35;
+  G.lives = Math.max(G.lives, 3);
+  buildLevel(n);
+  resetLevel(false);
+  setMode('ready');
+}
 addEventListener('keydown', e => {
+  const dm = /^(Digit|Numpad)([1-9])$/.exec(e.code);
+  if (dm && !e.repeat) {
+    e.preventDefault();
+    audioUnlock();
+    debugStartLevel(+dm[2]);
+    return;
+  }
   const k = KEYMAP[e.code];
   if (!k) return;
   e.preventDefault();
@@ -676,6 +720,11 @@ function buildLevel(levelNumber) {
   for (const l of ladders) {
     l.effBottom = l.broken ? l.yBottom - (l.yBottom - l.yTop) * 0.42 : l.yBottom;
   }
+  // cut the permanent rivet gaps into the girders (the rivets plug them)
+  if (data.style === 2) {
+    for (const gi of data.rivetGirders) girders[gi].gaps = [data.centralLeft, data.centralRight];
+  }
+  buildBackdrop();
   buildStatic();
 }
 
@@ -686,6 +735,7 @@ function surfaceBelow(x, y, maxDrop, skip) {
   for (const g of all) {
     if (skip && g === skip) continue;
     if (x < g.x1 - 1 || x > g.x2 + 1) continue;
+    if (holeAt(g, x)) continue;
     const sy = g.elevator ? g.y : g.yAt(x);
     if (sy >= y - 2 && sy <= y + maxDrop) {
       if (!best || sy < best.y) best = { g, y: sy, elevator: !!g.elevator };
@@ -886,9 +936,135 @@ const SP_DRUM = [
 /* ============================================================
    DRAW: world
    ============================================================ */
+/* ---------- themed backdrop ----------
+   Each stage style gets its own sky, a distant skyline and a light source.
+   The static part is built once per level into its own VBO; only the
+   twinkling stars and drifting smoke are drawn per frame. */
+const THEMES = {
+  1: { // dusk over the construction site
+    top: [18, 10, 46], bottom: [120, 40, 70], horizon: [255, 140, 70],
+    far: [44, 22, 70], near: [26, 12, 40], window: [255, 196, 110],
+    moon: { x: 360, y: 120, r: 26, col: [255, 220, 170] }, stars: 40,
+  },
+  2: { // deep night, cold city lights
+    top: [2, 6, 24], bottom: [16, 34, 80], horizon: [60, 120, 200],
+    far: [14, 26, 60], near: [6, 12, 32], window: [120, 220, 255],
+    moon: { x: 70, y: 110, r: 18, col: [210, 230, 255] }, stars: 90,
+  },
+  3: { // stormy teal harbour
+    top: [8, 34, 46], bottom: [34, 104, 108], horizon: [120, 230, 200],
+    far: [22, 70, 78], near: [8, 34, 42], window: [170, 255, 210],
+    moon: null, stars: 20, fog: true,
+  },
+  4: { // furnace district: rust and smoke
+    top: [30, 10, 8], bottom: [110, 40, 18], horizon: [255, 120, 40],
+    far: [66, 26, 16], near: [34, 12, 8], window: [255, 150, 60],
+    moon: null, stars: 0, stacks: true,
+  },
+};
+function theme() { return THEMES[(activeLayout && activeLayout.style) || 1]; }
+const mix = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+
+// Small seeded RNG so a level's skyline is the same every time it is built.
+function seeded(seed) {
+  let s = seed >>> 0;
+  return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+}
+
+const bgVBO = gl.createBuffer();
+let bgCount = 0, bgStars = [];
+function buildBackdrop() {
+  const T = theme();
+  const rnd = seeded(1234 + activeLayout.style * 977);
+  qn = 0;
+  // sky gradient in bands, with a warm glow rising from the horizon
+  const BANDS = 64;
+  for (let i = 0; i < BANDS; i++) {
+    const t = i / (BANDS - 1);
+    let c = mix(T.top, T.bottom, t);
+    const rise = Math.max(0, (t - 0.55) / 0.45);
+    c = mix(c, T.horizon, rise * rise * 0.55);
+    rect(0, (VH / BANDS) * i, VW, VH / BANDS + 1, c);
+  }
+  // moon with a soft halo
+  if (T.moon) {
+    const m = T.moon;
+    for (let k = 4; k >= 1; k--) disc(m.x, m.y, m.r + k * 7, [...m.col, 0.05]);
+    disc(m.x, m.y, m.r, m.col);
+    disc(m.x - m.r * 0.35, m.y - m.r * 0.2, m.r * 0.22, [...mix(m.col, [0, 0, 0], 0.12)]);
+    disc(m.x + m.r * 0.3, m.y + m.r * 0.35, m.r * 0.15, [...mix(m.col, [0, 0, 0], 0.1)]);
+  }
+  // two skyline layers: far (taller, paler) and near (darker, with windows)
+  const layer = (baseY, minH, maxH, col, windows) => {
+    let x = -10;
+    while (x < VW + 10) {
+      const w = 18 + rnd() * 34, h = minH + rnd() * (maxH - minH);
+      rect(x, baseY - h, w, h + 40, col);
+      if (rnd() < 0.3) rect(x + w * 0.4, baseY - h - 10 - rnd() * 14, 2, 24, col); // antenna
+      if (windows) {
+        for (let wy = baseY - h + 6; wy < baseY - 4; wy += 9) {
+          for (let wx = x + 4; wx < x + w - 5; wx += 7) {
+            if (rnd() < 0.28) rect(wx, wy, 3, 4, [...windows, 0.35 + rnd() * 0.5]);
+          }
+        }
+      }
+      x += w + rnd() * 6;
+    }
+  };
+  layer(VH - 10, 90, 220, T.far, null);
+  // smokestacks for the furnace district, between the two skyline layers
+  if (T.stacks) {
+    for (const sx of [40, 150, 300, 410]) {
+      rect(sx, VH - 260, 18, 260, [84, 36, 24]);
+      rect(sx + 12, VH - 260, 6, 260, [56, 22, 14]);              // shaded side
+      rect(sx - 3, VH - 266, 24, 7, [120, 54, 32]);                // lip
+      for (let k = 0; k < 2; k++) rect(sx, VH - 236 + k * 14, 18, 5, [230, 90, 40]);  // warning bands
+    }
+  }
+  layer(VH, 50, 150, T.near, T.window);
+  // low fog bank
+  if (T.fog) {
+    for (let i = 0; i < 10; i++) rect(0, VH - 160 + i * 10, VW, 10, [...T.horizon, 0.03 + i * 0.012]);
+  }
+  bgCount = qn;
+  gl.bindBuffer(gl.ARRAY_BUFFER, bgVBO);
+  gl.bufferData(gl.ARRAY_BUFFER, batch.subarray(0, qn * VPQ * NF), gl.STATIC_DRAW);
+  qn = 0;
+  bgStars = [];
+  for (let i = 0; i < T.stars; i++) {
+    bgStars.push({ x: rnd() * VW, y: 70 + rnd() * 240, p: rnd() * 6.28, s: rnd() < 0.15 ? 2 : 1 });
+  }
+}
+function drawBackdropCached() {
+  if (!bgCount) return;
+  // gentle parallax: the city drifts a little against the player's position
+  const px = G.player ? (G.player.x - VW / 2) * -0.03 : 0;
+  gl.uniform2f(uOff, offX * 0.3 + px, offY * 0.3);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bgVBO);
+  setPointers();
+  gl.drawArrays(gl.TRIANGLES, 0, bgCount * VPQ);
+}
 function drawBackdrop() {
-  // the arcade stage is pure black
-  rect(0, 0, VW, VH, COL.black);
+  const T = theme();
+  for (const s of bgStars) {
+    const a = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(G.t * 2.2 + s.p));
+    rect(s.x, s.y, s.s, s.s, [255, 255, 240, a]);
+  }
+  if (T.stacks) {   // smoke puffs drifting up from the stacks
+    for (const sx of [40, 150, 300, 410]) {
+      for (let i = 0; i < 6; i++) {
+        const t = (G.t * 0.25 + i / 6 + sx * 0.01) % 1;
+        const r = 6 + t * 22;
+        rect(sx + 9 - r / 2 + t * 30, VH - 272 - t * 160, r, r, [150, 120, 110, 0.4 * (1 - t)]);
+      }
+    }
+  }
+}
+
+/* Soft radial glow: stacked translucent discs. Used for fire and pickups. */
+function glow(cx, cy, r, col, strength) {
+  const a = strength || 0.12;
+  for (let k = 3; k >= 1; k--) disc(cx, cy, r * k / 3, [col[0], col[1], col[2], a]);
 }
 
 // Arcade girder: bright pink top/bottom chords with an open diagonal truss
@@ -910,6 +1086,13 @@ function drawGirder(g) {
   const X = i => g.x1 + dx * (i / steps);
   const Y = i => g.y1 + dy * (i / steps);
   const HALF = 7;
+  // the web between the chords reads as the deep, shaded inside of an I-beam
+  const web = mix(girderColor, [0, 0, 0], 0.72);
+
+  // soft drop shadow cast onto the sky below the beam
+  const ang = Math.atan2(dy, dx);
+  rotRect((g.x1 + g.x2) / 2, (g.y1 + g.y2) / 2 + H + 4, len + 8, 8, ang, [0, 0, 0, 0.28]);
+  rotRect((g.x1 + g.x2) / 2, (g.y1 + g.y2) / 2 + H + 2, len + 4, 4, ang, [0, 0, 0, 0.22]);
 
   // solid beam
   for (let i = 0; i <= steps; i++) {
@@ -941,8 +1124,21 @@ function drawGirder(g) {
       if (depth < 1) continue;
       const x = ax + 1 + (cellW - 2) * (k / cols);
       const yMid = ay + (by - ay) * ((k + 0.5) / cols) + CHORD + ih / 2;
-      rect(x, yMid - depth / 2, w + 0.6, depth, COL.girderHole);
+      rect(x, yMid - depth / 2, w + 0.6, depth, web);
     }
+  }
+  // bolt heads along both chords, plus a 1px specular line on the top edge
+  const boltLite = mix(girderLite, [255, 255, 255], 0.55);
+  for (let i = 0; i < n; i++) {
+    const t = (i + 0.5) / n;
+    const bx = g.x1 + dx * t, by = g.y1 + dy * t;
+    rect(bx - 1, by + 1, 2, 2, boltLite);
+    rect(bx - 1, by + 3, 2, 1, girderColor);
+    rect(bx - 1, by + H - CHORD + 1, 2, 2, boltLite);
+    rect(bx - 1, by + H - CHORD + 3, 2, 1, girderColor);
+  }
+  for (let i = 0; i <= steps; i++) {
+    rect(X(i) - HALF, Y(i), HALF * 2 + 1, 1, [255, 255, 255, 0.35]);
   }
 }
 
@@ -956,6 +1152,9 @@ function drawLadder(l) {
   const h = yb - l.yTop;
   const c = l.broken ? COL.broken : ladderColor;
   const cd = l.broken ? COL.broken : ladderDark;
+  // shadow cast to the lower right
+  rect(l.x - w / 2 + 3, l.yTop + 3, rail, h, [0, 0, 0, 0.3]);
+  rect(l.x + w / 2, l.yTop + 3, 2, h, [0, 0, 0, 0.3]);
   rect(l.x - w / 2, l.yTop, rail, h, c);
   rect(l.x + w / 2 - rail, l.yTop, rail, h, c);
   rect(l.x - w / 2 + rail, l.yTop, 1, h, cd);
@@ -990,7 +1189,7 @@ const G = {
   score: 0, bonus: 5000, level: 1, lives: 3,
   t: 0, shake: 0,
   player: null, kong: null,
-  barrels: [], fireballs: [], hammers: [], items: [], floats: [], parts: [],
+  barrels: [], fireballs: [], hammers: [], items: [], floats: [], parts: [], dust: [],
   elevators: [],
   conveyors: [],
   rivets: [], collapseStarted: false, collapseTime: 0,
@@ -1019,7 +1218,7 @@ function resetLevel(full) {
     buildLevel(G.level);
   }
   G.player = newPlayer();
-  G.barrels = []; G.fireballs = []; G.items = []; G.parts = []; G.floats = [];
+  G.barrels = []; G.fireballs = []; G.items = []; G.parts = []; G.floats = []; G.dust = [];
   G.elevators = activeLayout.elevators ? activeLayout.elevators.map(e => Object.assign({}, e, {
     elevator: true,
     yAt() { return this.y; },
@@ -1031,6 +1230,8 @@ function resetLevel(full) {
   }));
   G.spawnT = 90; G.fireT = activeLayout.style === 2 ? 80 : activeLayout.style === 4 ? 120 : 260;
   G.rivets = [];
+  // rivets are put back on a restart, so their gaps are plugged again
+  for (const g of girders) g.holes = null;
   G.collapseStarted = false;
   G.collapseTime = 0;
   if (activeLayout.style === 2) {
@@ -1061,6 +1262,17 @@ function addScore(n, x, y, label) {
   if (x != null) addFloat(x, y, (label || '') + n, COL.clear);
   SFX.points();
 }
+/** Dust puff: soft particles that drift, grow and fade (no gravity). */
+function puff(x, y, n, spread, col) {
+  for (let i = 0; i < n; i++) {
+    const dir = (i / Math.max(1, n - 1)) * 2 - 1;      // -1 .. 1 across the puff
+    G.dust.push({
+      x: x + dir * 3, y, vx: dir * (spread || 1) + (Math.random() - 0.5) * 0.3,
+      vy: -0.15 - Math.random() * 0.35, r: 2 + Math.random() * 2,
+      life: 20 + Math.random() * 14, max: 34, col: col || [222, 206, 180],
+    });
+  }
+}
 function burst(x, y, col, n, spd) {
   for (let i = 0; i < (n || 12); i++) {
     const a = Math.random() * Math.PI * 2, s = (Math.random() * (spd || 2.4)) + 0.6;
@@ -1078,21 +1290,30 @@ function spawnBarrel() {
   });
   SFX.throw();
 }
+/* Fireballs never appear right next to the player: every spawn point must be
+   at least this far from the player's centre. */
+const FIRE_MIN_DIST = 150;
+function farFromPlayer(x, y) {
+  const p = G.player;
+  return Math.hypot(x - p.x, y - (p.y + PH / 2)) >= FIRE_MIN_DIST;
+}
+/** Random point on one of the given girders that is far from the player, or null. */
+function pickFireSpot(girderIndexes, inset) {
+  for (let attempt = 0; attempt < 24; attempt++) {
+    const gi = girderIndexes[Math.floor(Math.random() * girderIndexes.length)];
+    const s = girders[gi];
+    const x = s.x1 + inset + Math.random() * Math.max(1, s.x2 - s.x1 - inset * 2);
+    const y = s.yAt(x) - 10;
+    if (holeAt(s, x + 6, 6)) continue;
+    if (farFromPlayer(x + 6, y + 5)) return { gi, x, y };
+  }
+  return null;
+}
 function spawnFireball(fromBarrel) {
   if (G.fireballs.length >= 3) return;
   if (activeLayout.style === 2) {
-    const minSpawnDistance = 140;
-    const playerX = G.player.x;
-    const playerY = G.player.y + PH / 2;
-    let floorIndex, x, y;
-    for (let attempt = 0; attempt < 24; attempt++) {
-      floorIndex = activeLayout.rivetGirders[Math.floor(Math.random() * activeLayout.rivetGirders.length)];
-      const surface = girders[floorIndex];
-      x = surface.x1 + 20 + Math.random() * (surface.x2 - surface.x1 - 40);
-      y = surface.yAt(x) - 10;
-      if (Math.hypot(x - playerX, y + 5 - playerY) >= minSpawnDistance) break;
-      floorIndex = null;
-    }
+    const spot = pickFireSpot(activeLayout.rivetGirders, 20);
+    const floorIndex = spot ? spot.gi : null, x = spot && spot.x, y = spot && spot.y;
     if (floorIndex == null) return;
     G.fireballs.push({
       x, y, vx: 0.75 + 0.08 * G.difficulty,
@@ -1103,11 +1324,11 @@ function spawnFireball(fromBarrel) {
     return;
   }
   if (activeLayout.style === 4) {
-    const gi = activeLayout.fireballGirders[Math.floor(Math.random() * activeLayout.fireballGirders.length)];
-    const surface = girders[gi];
-    const x = surface.x1 + 12 + Math.random() * Math.max(1, surface.x2 - surface.x1 - 24);
+    const spot = pickFireSpot(activeLayout.fireballGirders, 12);
+    if (!spot) return;
+    const gi = spot.gi, x = spot.x;
     G.fireballs.push({
-      x, y: surface.yAt(x) - 10, vx: 0, vy: 0,
+      x, y: spot.y, vx: 0, vy: 0,
       chaseSpeed: 0.48 + 0.08 * G.difficulty,
       floorIndex: gi, climbTarget: null, climbDir: -1, climbToFloor: gi, waitT: 0,
       anim: 0, dead: false,
@@ -1116,18 +1337,26 @@ function spawnFireball(fromBarrel) {
     return;
   }
   if (activeLayout.style === 3) {
-    const surface = girders[3 + Math.floor(Math.random() * (girders.length - 3))];
-    const x = surface.x1 + 8 + Math.random() * Math.max(1, surface.x2 - surface.x1 - 16);
+    const candidates = [];
+    for (let i = 3; i < girders.length; i++) candidates.push(i);
+    const spot = pickFireSpot(candidates, 8);
+    if (!spot) return;
+    const x = spot.x;
     G.fireballs.push({
-      x, y: surface.yAt(x) - 10, vx: 0.65 + 0.08 * G.difficulty,
+      x, y: spot.y, vx: 0.65 + 0.08 * G.difficulty,
       dir: G.player.x < x ? -1 : 1, climbDir: -1,
       anim: 0, climbTarget: null, waitT: 0, dead: false,
     });
     SFX.fireball();
     return;
   }
+  // level 1 fire comes out of the drum: hold it back while the player is close
+  if (!farFromPlayer(DRUM.x + 10, DRUM.y + 16)) {
+    if (fromBarrel) burst(DRUM.x, DRUM.y + 10, COL.fire2, 10, 2.2);   // flare-up, but no fireball
+    return;
+  }
   G.fireballs.push({
-    x: DRUM.x + 4, y: DRUM.y + 16, vx: 0.8 + 0.1 * G.difficulty, vy: 0,
+    x: DRUM.x + 4, y: girders[0].yAt(DRUM.x + 4) - 10, vx: 0.8 + 0.1 * G.difficulty, vy: 0,
     dir: 1, climbDir: -1, anim: 0, climbTarget: null, waitT: 0, dead: false,
   });
   burst(DRUM.x, DRUM.y + 10, COL.fire2, fromBarrel ? 14 : 8, 2.2);
@@ -1147,6 +1376,7 @@ function barrelStep(b) {
       b.onGround = true;
       b.dropFrom = null;
       b.roll = s.g.roll;
+      puff(b.x + BARREL_W / 2, s.y - 2, 5, 1.3);
     }
     return;
   }
@@ -1200,6 +1430,9 @@ function fireballStep(f) {
   if (f.waitT > 0) { f.waitT--; return; }
   if (f.climbTarget) {
     const l = f.climbTarget;
+    // slide over to line up with the ladder before climbing, instead of snapping
+    const ax = l.x - f.x;
+    if (Math.abs(ax) > 0.5) { f.x += Math.sign(ax) * Math.min(Math.abs(ax), 1); return; }
     f.x = l.x;
     f.y += 1.0 * f.climbDir;              // climbDir -1 = up, +1 = down
     const done = (f.climbDir < 0 && f.y <= l.yTop - 8) || (f.climbDir > 0 && f.y >= l.yBottom - 10);
@@ -1208,21 +1441,28 @@ function fireballStep(f) {
     if (done || (l.broken && f.y >= l.effBottom - 10)) {
       f.climbTarget = null;
       if (l.broken) f.y = Math.min(f.y, l.effBottom - 10);
-      const s = surfaceBelow(f.x, f.y - 2, 300);
+      // settle onto the girder at the ladder's end (a few px at most, never a drop)
+      const s = surfaceBelow(f.x, f.y - 2, 24);
       if (s) f.y = s.y - 10; else { f.dead = true; return; }
       f.waitT = 18;
     }
     return;
   }
-  f.x += f.vx * f.dir;
-  const s = surfaceBelow(f.x, f.y - 2, 24);
-  if (!s) {
-    const drop = surfaceBelow(f.x, f.y - 4, 300);
-    if (drop) { f.y = drop.y - 10; } else { f.dead = true; return; }
+  // Fireballs stay on their platform: at an edge they turn back instead of
+  // dropping, so the only way between platforms is a ladder.
+  const nx = f.x + f.vx * f.dir;
+  const s = surfaceBelow(nx, f.y - 2, 24);
+  if (!s || s.elevator) {               // elevators count as an edge too
+    f.dir = -f.dir;
+    const here = surfaceBelow(f.x, f.y - 2, 24);
+    if (here) f.y = here.y - 10; else { f.dead = true; return; }
   } else {
+    f.x = nx;
     f.y = s.y - 10;
-    if (Math.random() < 0.014) {          // sometimes chase Jumpman up/down a ladder
+    if (Math.random() < 0.014) {          // sometimes chase the player up/down a ladder
+      // broken ladders are skipped: their missing rungs would mean a drop
       for (const l of laddersNear(f.x, 9)) {
+        if (l.broken) continue;
         if (Math.abs(f.y - (l.yTop - 10)) < 14) { f.climbTarget = l; f.climbDir = 1; break; }   // at top -> go down
         if (Math.abs(f.y - (l.yBottom - 10)) < 14) { f.climbTarget = l; f.climbDir = -1; break; } // at bottom -> go up
       }
@@ -1348,7 +1588,10 @@ function levelFourFireballStep(f) {
 
   const dx = G.player.x - (f.x + 6);
   f.x += Math.sign(dx) * Math.min(Math.abs(dx), f.chaseSpeed);
-  f.y = girders[f.floorIndex].yAt(f.x + 6) - 10;
+  // stay on this platform: never walk past its ends into the air
+  const floor = girders[f.floorIndex];
+  f.x = Math.max(floor.x1 - 4, Math.min(floor.x2 - 8, f.x));
+  f.y = floor.yAt(f.x + 6) - 10;
 }
 
 function levelTwoFireballStep(f) {
@@ -1375,8 +1618,10 @@ function levelTwoFireballStep(f) {
 
   if (f.floorIndex !== playerFloor) {
     const step = playerFloor > f.floorIndex ? f.floorIndex : f.floorIndex - 1;
+    const floor = girders[f.floorIndex];
+    const blocked = x => floor.holes && floor.holes.some(h => (h > Math.min(cx, x) - HOLE_HALF) && (h < Math.max(cx, x) + HOLE_HALF));
     const ladder = ladders
-      .filter(l => !l.broken && l.gi === step)
+      .filter(l => !l.broken && l.gi === step && !blocked(l.x))
       .sort((a, b) => Math.abs(a.x - (f.x + 6)) - Math.abs(b.x - (f.x + 6)))[0];
     if (ladder) {
       const dx = ladder.x - cx;
@@ -1386,7 +1631,9 @@ function levelTwoFireballStep(f) {
         f.x = ladder.x - 6;
         f.climbTarget = ladder;
         f.climbDir = playerFloor > f.floorIndex ? -1 : 1;
-        f.climbToFloor = playerFloor;
+        // a ladder spans exactly one floor: arrive on the next floor, not the
+        // player's (which may be several floors away)
+        f.climbToFloor = f.floorIndex - f.climbDir;
       } else {
         f.y = girders[f.floorIndex].yAt(f.x + 6) - 10;
       }
@@ -1396,7 +1643,10 @@ function levelTwoFireballStep(f) {
 
   const dx = G.player.x - cx;
   f.dir = Math.sign(dx) || f.dir;
-  f.x += f.dir * Math.min(Math.abs(dx), f.vx);
+  const nx = f.x + f.dir * Math.min(Math.abs(dx), f.vx);
+  // never walk into an open rivet hole or off the end: wait at the edge instead
+  const floor = girders[f.floorIndex];
+  if (!holeAt(floor, nx + 6, 6) && nx + 6 >= floor.x1 + 2 && nx + 6 <= floor.x2 - 2) f.x = nx;
   f.y = girders[f.floorIndex].yAt(f.x + 6) - 10;
 }
 
@@ -1584,10 +1834,12 @@ function updatePlayer(p) {
   p.onGround = false;
   p.standingOn = null;
 
+  const wasAirborne = !p.wasGround, fallSpeed = p.vy;
   if (p.vy >= 0) {
     const s = surfaceBelow(p.x, prevFeet - 3, p.vy + 6);
     if (s && (p.y + PH) >= s.y) {
       p.y = s.y - PH; p.vy = 0; p.onGround = true;
+      if (wasAirborne && fallSpeed > 1.2) puff(p.x, s.y - 2, 6, 1.1);
       p.standingOn = s.elevator ? s.g : null;
     }
   }
@@ -1597,12 +1849,27 @@ function updatePlayer(p) {
 
   if (p.y > VH + 40) return kill('fell');
 
+  p.wasGround = p.onGround;
+  if (p.onGround && p.vx !== 0 && (G.modeT % 9) === 0) puff(p.x - p.face * 6, p.y + PH - 2, 1, 0.4);
   applyConveyorMotion(p);
   tryPickup(p);
 }
 
 function updateRivets(p) {
-  if (activeLayout.style !== 2 || !p.onGround || p.climbing) return;
+  if (activeLayout.style !== 2) return;
+  // A pulled rivet's gap becomes passable-through once the player has stepped
+  // clear of it, so the floor does not vanish under their feet the moment it pops.
+  for (const rivet of G.rivets) {
+    if (!rivet.removed || rivet.open) continue;
+    const clear = Math.abs(p.x - rivet.x) > HOLE_HALF + PW / 2 ||
+      Math.abs(p.y + PH - girders[rivet.gi].yAt(p.x)) > 12;
+    if (clear) {
+      rivet.open = true;
+      const g = girders[rivet.gi];
+      (g.holes || (g.holes = [])).push(rivet.x);
+    }
+  }
+  if (!p.onGround || p.climbing) return;
   for (const rivet of G.rivets) {
     if (rivet.removed) continue;
     const girder = girders[rivet.gi];
@@ -1982,6 +2249,7 @@ function drawBarrelShape(cx, cy, spin, rollDir, scale) {
 
 function drawFireball(f) {
   const cx = f.x + 6, cy = f.y + 5;
+  glow(cx, cy, 20 + Math.sin(G.t * 9 + f.x) * 2, [255, 120, 30], 0.1);
   const w = 12 + Math.sin(f.anim) * 1.5;
   rect(cx - w / 2, cy - 5, w, 10, COL.fire3);
   rect(cx - w / 2 + 2, cy - 4, w - 4, 8, COL.fire2);
@@ -1997,6 +2265,7 @@ function drawFireball(f) {
 function drawHammerPickup(h) {
   if (h.taken) return;
   const b = Math.sin(G.t * 3 + h.x) * 2;
+  glow(h.x, h.y - 8 + b, 16, [255, 240, 180], 0.07 + 0.03 * Math.sin(G.t * 5));
   rect(h.x - 1, h.y - 10 + b, 3, 16, COL.hammerDk);
   rect(h.x - 7, h.y - 16 + b, 15, 8, COL.hammer);
   rect(h.x - 7, h.y - 16 + b, 15, 2, COL.white);
@@ -2048,6 +2317,7 @@ function drawItem(it) {
 function drawOilDrum() {
   if (activeLayout.style !== 1) return;
   const x = DRUM.x, y = DRUM.y;
+  glow(x + 10, y - 4, 34 + Math.sin(G.t * 7) * 3, [255, 130, 40], 0.09);
   drawSprite(SP_DRUM, x, y, false, 2);
   // flames licking out of the open top
   for (let i = 0; i < 5; i++) {
@@ -2074,6 +2344,8 @@ function update() {
   // particles / floats always animate
   for (const pt of G.parts) { pt.vy += 0.16; pt.x += pt.vx; pt.y += pt.vy; pt.life--; }
   G.parts = G.parts.filter(p => p.life > 0);
+  for (const d of G.dust) { d.x += d.vx; d.y += d.vy; d.vx *= 0.94; d.r += 0.12; d.life--; }
+  G.dust = G.dust.filter(d => d.life > 0);
   for (const f of G.floats) { f.y -= 0.5; f.life--; }
   G.floats = G.floats.filter(f => f.life > 0);
   for (const it of G.items) if (!it.dead && !it.static) it.life--;
@@ -2185,6 +2457,7 @@ function render() {
   gl.clear(gl.COLOR_BUFFER_BIT);
 
   // pass 1: backdrop + oil drum (the drum sits under the girder overhang)
+  drawBackdropCached();
   begin();
   drawBackdrop();
   drawOilDrum();
@@ -2209,6 +2482,10 @@ function render() {
   for (const it of G.items) drawItem(it);
   for (const b of G.barrels) drawBarrelShape(b.x + BARREL_W / 2, b.y + BARREL_H / 2, b.spin, b.onGround ? b.roll : 0, BARREL_SCALE);
   for (const f of G.fireballs) drawFireball(f);
+  for (const d of G.dust) {
+    const a = 0.45 * (d.life / d.max);
+    rect(d.x - d.r / 2, d.y - d.r / 2, d.r, d.r, [d.col[0], d.col[1], d.col[2], a]);
+  }
   if (G.mode !== 'gameover') drawPlayer(G.player);
   for (const pt of G.parts) rect(pt.x, pt.y, 2, 2, [pt.col[0], pt.col[1], pt.col[2], Math.min(1, pt.life / 24)]);
   for (const f of G.floats) drawText(f.text, f.x - f.text.length * 3, f.y, f.col, 1);
@@ -2247,11 +2524,14 @@ function drawPauline() {
 function drawRivets() {
   for (const rivet of G.rivets) {
     if (rivet.removed) continue;
-    const x = rivet.x, y = rivet.y + 3;
-    rect(x - 7, y, 14, 14, [255, 196, 0]);
-    rect(x - 5, y + 2, 10, 10, [204, 128, 0]);
-    rect(x - 3, y + 4, 6, 6, [255, 232, 96]);
-    rect(x - 1, y + 6, 2, 2, [255, 255, 220]);
+    // a plug that exactly fills the girder gap: HOLE_HALF*2 wide, girder-high
+    const x = rivet.x - HOLE_HALF, y = rivet.y, w = HOLE_HALF * 2, h = GIRDER_H;
+    rect(x, y, w, h, [255, 196, 0]);
+    rect(x, y, w, 2, [255, 236, 140]);                    // lit top edge
+    rect(x, y + h - 2, w, 2, [168, 104, 0]);              // shaded bottom edge
+    rect(x + 3, y + 4, w - 6, h - 8, [204, 128, 0]);
+    rect(x + 6, y + 7, w - 12, h - 14, [255, 232, 96]);
+    rect(x + w / 2 - 1, y + h / 2 - 1, 2, 2, [255, 255, 220]);
   }
 }
 
