@@ -220,17 +220,9 @@ function drawGirderWithHoles(g) {
 }
 function buildStatic() {
   qn = 0;
+  // ladders first: the girders are drawn over their ends
+  for (const l of ladders) drawLadder(l);
   for (const g of girders) drawGirderWithHoles(g);
-  if (activeLayout.style === 4) {
-    for (const gi of activeLayout.endCappedGirders) {
-      const g = girders[gi];
-      for (const x of [g.x1, g.x2]) {
-        rect(x - 9, g.yAt(x) + 2, 18, 16, [40, 88, 232]);
-        rect(x - 6, g.yAt(x) + 5, 12, 10, [248, 48, 72]);
-        rect(x - 3, g.yAt(x) + 8, 6, 4, [255, 224, 120]);
-      }
-    }
-  }
   if (activeLayout.style === 2) {
     const top = girders[activeLayout.kongGirder];
     for (const x of activeLayout.supportXs) {
@@ -238,7 +230,6 @@ function buildStatic() {
     }
   }
   if (!girders.includes(platform)) drawGirder(platform);
-  for (const l of ladders) drawLadder(l);
   staticCount = qn;
   gl.bindBuffer(gl.ARRAY_BUFFER, staticVBO);
   gl.bufferData(gl.ARRAY_BUFFER, batch.subarray(0, qn * VPQ * NF), gl.STATIC_DRAW);
@@ -269,49 +260,102 @@ function drawFallingChunks() {
     ));
   }
 }
+/* Stage 4 furnace: an iron firebox standing on the middle of the upper
+   conveyor (girder 3), drawn inside the firebin hitbox (x 210-238,
+   y 216-280) so what you see is what hurts. A braced steel stand below the
+   girder carries it down to the central platform. */
 function drawLevelFourMachinery() {
   if (activeLayout.style !== 4) return;
-  const netLine = (x1, y1, x2, y2) => {
-    const dx = x2 - x1, dy = y2 - y1;
-    rotRect((x1 + x2) / 2, (y1 + y2) / 2, Math.hypot(dx, dy), 2,
-      Math.atan2(dy, dx), [232, 136, 56]);
-  };
-  for (let i = 0; i <= 6; i++) {
-    const t = i / 6;
-    const topX = 201 + t * 46;
-    const bottomX = 180 + t * 88;
-    netLine(topX, 279, bottomX, 330);
-    netLine(topX, 279, 268 - t * 88, 330);
+  const bin = activeLayout.firebin;
+  const cx = bin.x + bin.w / 2;              // 224
+  const floor = girders[3].yAt(cx);          // 260: girder the furnace stands on
+  const iron = [62, 64, 78], ironLite = [104, 108, 128], ironDark = [34, 34, 44];
+  const t = G.t;
+  const flick = 0.5 + 0.5 * Math.sin(t * 13) * Math.sin(t * 7.3);
+
+  // --- stand under the girder: two legs with X bracing, on the platform below
+  const below = girders[5].yAt(cx);          // 331
+  const top = floor + GIRDER_H, legL = cx - 20, legR = cx + 17;
+  const strut = (x1, y1, x2, y2, w, col) =>
+    rotRect((x1 + x2) / 2, (y1 + y2) / 2, Math.hypot(x2 - x1, y2 - y1), w, Math.atan2(y2 - y1, x2 - x1), col);
+  strut(legL + 1.5, top, legR + 1.5, below, 2, ironDark);
+  strut(legR + 1.5, top, legL + 1.5, below, 2, ironDark);
+  for (const x of [legL, legR]) {
+    rect(x, top, 3, below - top, iron);
+    rect(x, top, 1, below - top, ironLite);
+    rect(x - 2, below - 3, 7, 3, ironLite);   // foot plate
   }
-  rect(212, 252, 24, 27, [0, 120, 232]);
-  rect(215, 255, 18, 19, [0, 208, 248]);
-  rect(218, 258, 5, 5, [24, 48, 168]);
-  rect(226, 258, 5, 5, [24, 48, 168]);
-  rect(218, 266, 5, 5, [24, 48, 168]);
-  rect(226, 266, 5, 5, [24, 48, 168]);
-  for (const x of [193, 255]) {
-    rect(x, 252, 13, 13, [40, 88, 232]);
-    rect(x + 3, 255, 7, 7, [248, 48, 72]);
-    rect(x + 5, 257, 3, 3, [255, 220, 96]);
+
+  // --- warm light spilling around the firebox
+  glow(cx, floor - 16, 46 + flick * 6, [255, 120, 30], 0.08);
+
+  // --- firebox body: 32 wide, from y = floor - 30 down to the girder
+  const bx = cx - 16, by = floor - 30, bw = 32, bh = 30;
+  rect(bx, by, bw, bh, iron);
+  rect(bx, by, bw, 2, ironLite);
+  rect(bx, by, 2, bh, ironLite);
+  rect(bx + bw - 2, by, 2, bh, ironDark);
+  rect(bx - 2, by - 3, bw + 4, 4, ironLite);               // rim
+  rect(bx - 2, by + 1, bw + 4, 1, ironDark);
+  for (const [rx, ry] of [[bx + 3, by + 4], [bx + bw - 5, by + 4], [bx + 3, by + bh - 5], [bx + bw - 5, by + bh - 5]]) {
+    rect(rx, ry, 2, 2, ironLite);                            // rivets
   }
+  // glowing mouth with grate bars
+  const mx = cx - 9, my = by + 9, mw = 18, mh = 15;
+  rect(mx - 1, my - 1, mw + 2, mh + 2, ironDark);
+  rect(mx, my, mw, mh, [200 + flick * 40, 60 + flick * 30, 20]);
+  rect(mx + 2, my + 4, mw - 4, mh - 5, [255, 150 + flick * 50, 40]);
+  rect(mx + 5, my + 8, mw - 10, mh - 10, [255, 236, 150]);
+  for (let i = 1; i < 4; i++) rect(mx + i * (mw / 4) - 1, my, 2, mh, ironDark);
+
+  // --- flames licking out of the open top (up to the hitbox top, y = 216)
+  for (let i = 0; i < 6; i++) {
+    const ph = (t * 2.2 + i * 0.37) % 1;
+    const fx = bx + 4 + i * 5 + Math.sin(t * 9 + i) * 1.5;
+    const fh = 6 + (1 - ph) * 10;
+    const fy = by - 3 - ph * 12 - fh * 0.3;
+    rect(fx, fy, 4, fh, [255, 110 + (1 - ph) * 80, 30, 0.85 - ph * 0.6]);
+    rect(fx + 1, fy + fh * 0.4, 2, fh * 0.5, [255, 230, 140, 0.9 - ph * 0.7]);
+  }
+  // sparks
   for (let i = 0; i < 4; i++) {
-    const flicker = (G.t * 8 + i * 1.3) % 8;
-    rect(216 + i * 4, 246 - flicker, 3, 5 + flicker / 2,
-      [255, 168 - flicker * 8, 40, 0.85 - flicker * 0.07]);
+    const ph = (t * 0.9 + i * 0.25) % 1;
+    rect(cx - 6 + i * 4 + Math.sin(t * 5 + i * 2) * 6, by - 8 - ph * 30, 1.5, 1.5, [255, 220, 120, 1 - ph]);
   }
 }
+
+/* Conveyors: tread marks slide along the top chord in the belt's direction,
+   and a roller at each end turns with the belt. */
 function drawConveyorBelts() {
+  const SPACING = 12;
   for (const belt of G.conveyors) {
-    const surface = belt.surface;
-    for (let x = surface.x1 + 12; x < surface.x2 - 7; x += 22) {
-      const dir = belt.mode === 'center'
-        ? (x < belt.center ? 1 : -1)
-        : belt.dir;
-      const y = surface.yAt(x) + 10;
-      const tip = x + dir * 4;
-      rotRect(x, y, 8, 2, 0, [255, 216, 144]);
-      rotRect(tip - dir * 2, y - 2, 5, 2, dir > 0 ? -0.75 : 0.75, [255, 216, 144]);
-      rotRect(tip - dir * 2, y + 2, 5, 2, dir > 0 ? 0.75 : -0.75, [255, 216, 144]);
+    const s = belt.surface;
+    const scroll = belt.scroll || 0;
+    for (let k = -1; k * SPACING < s.x2 - s.x1 + SPACING; k++) {
+      // centre-mode belts run toward the middle from both sides
+      let x;
+      if (belt.mode === 'center') {
+        const base = s.x1 + k * SPACING;
+        x = base < belt.center
+          ? base + (scroll % SPACING)
+          : base - (scroll % SPACING);
+      } else {
+        x = s.x1 + k * SPACING + (((scroll % SPACING) + SPACING) % SPACING);
+      }
+      if (x < s.x1 + 10 || x > s.x2 - 12) continue;
+      if (activeLayout.firebin && Math.abs(x - (activeLayout.firebin.x + activeLayout.firebin.w / 2)) < 20) continue;
+      rect(x, s.yAt(x) + 1, 4, 2, [60, 26, 10, 0.75]);
+    }
+    // end rollers with turning spokes
+    const spin = scroll / 9;
+    for (const ex of [s.x1 + 2, s.x2 - 2]) {
+      const ey = s.yAt(ex) + GIRDER_H / 2;
+      disc(ex, ey, 9, [40, 40, 52]);
+      disc(ex, ey, 7, [92, 96, 116]);
+      for (let a = 0; a < 3; a++) {
+        rotRect(ex, ey, 12, 2, spin + a * Math.PI / 3, [52, 54, 68]);
+      }
+      disc(ex, ey, 2, [200, 204, 220]);
     }
   }
 }
@@ -1067,105 +1111,112 @@ function glow(cx, cy, r, col, strength) {
   for (let k = 3; k >= 1; k--) disc(cx, cy, r * k / 3, [col[0], col[1], col[2], a]);
 }
 
-// Arcade girder: bright pink top/bottom chords with an open diagonal truss
-// between them, black showing through. Drawn as short axis-aligned steps,
-// which is plenty accurate at the shallow slopes the level uses.
-// Slim, vertically symmetric girder: identical bright chords top and bottom,
-// with an open web of black diamonds centred on the mid-line.
+/* Girder: a straight steel truss. Every part is a band drawn along the
+   girder's own line (rotated quads), so sloped girders have clean straight
+   edges instead of a staircase of small blocks.
+   Layout, top to bottom: top chord (5px) · web with diagonal struts · bottom chord (5px). */
 const GIRDER_H = 20, GIRDER_TOP = 5, GIRDER_BOT = 5;
 
+function girderColors() {
+  const style = activeLayout ? activeLayout.style : 1;
+  if (style === 2) return { body: [0, 64, 224], lite: [0, 204, 255] };
+  if (style === 4) return { body: [232, 104, 24], lite: [255, 176, 88] };
+  return { body: COL.girder, lite: COL.girderLite };
+}
+
 function drawGirder(g) {
-  const stageTwo = activeLayout && activeLayout.style === 2;
-  const stageFour = activeLayout && activeLayout.style === 4;
-  const girderColor = stageTwo ? [0, 64, 224] : stageFour ? [232, 104, 24] : COL.girder;
-  const girderLite = stageTwo ? [0, 204, 255] : stageFour ? [255, 176, 88] : COL.girderLite;
-  const H = GIRDER_H, CHORD = GIRDER_TOP, ih = H - CHORD - GIRDER_BOT;
+  const { body, lite } = girderColors();
+  const H = GIRDER_H, TOP = GIRDER_TOP, BOT = GIRDER_BOT;
   const dx = g.x2 - g.x1, dy = g.y2 - g.y1;
   const len = Math.hypot(dx, dy);
-  const steps = Math.max(1, Math.round(len / 8));
-  const X = i => g.x1 + dx * (i / steps);
-  const Y = i => g.y1 + dy * (i / steps);
-  const HALF = 7;
-  // the web between the chords reads as the deep, shaded inside of an I-beam
-  const web = mix(girderColor, [0, 0, 0], 0.72);
-
-  // soft drop shadow cast onto the sky below the beam
+  if (len < 2) return;
   const ang = Math.atan2(dy, dx);
-  rotRect((g.x1 + g.x2) / 2, (g.y1 + g.y2) / 2 + H + 4, len + 8, 8, ang, [0, 0, 0, 0.28]);
-  rotRect((g.x1 + g.x2) / 2, (g.y1 + g.y2) / 2 + H + 2, len + 4, 4, ang, [0, 0, 0, 0.22]);
+  const mx = (g.x1 + g.x2) / 2, my = (g.y1 + g.y2) / 2;
+  // band(off, h): strip from `off` to `off + h` px below the girder's top line
+  const band = (off, h, col, grow) => rotRect(mx, my + off + h / 2, len + (grow || 0), h, ang, col);
+  // point at fraction t along the girder, `off` px below its top line
+  const at = (t, off) => [g.x1 + dx * t, g.y1 + dy * t + off];
+  const web = mix(body, [0, 0, 0], 0.7);
+  const dark = mix(body, [0, 0, 0], 0.35);
 
-  // solid beam
-  for (let i = 0; i <= steps; i++) {
-    const x = X(i), y = Y(i);
-    rect(x - HALF, y, HALF * 2 + 1, H, girderColor);
-  }
-  // chords: mirrored, so the underside mirrors the top edge
-  for (let i = 0; i <= steps; i++) {
-    const x = X(i), y = Y(i);
-    rect(x - HALF, y, HALF * 2 + 1, CHORD, girderLite);
-    rect(x - HALF, y + CHORD, HALF * 2 + 1, 1, girderColor);
-    rect(x - HALF, y + H - CHORD - 1, HALF * 2 + 1, 1, girderColor);
-    rect(x - HALF, y + H - CHORD, HALF * 2 + 1, CHORD, girderLite);
-  }
-  // One black ◇ per cell, centred on the girder mid-line so the pattern is
-  // symmetric about it. Drawn as vertical slices: at horizontal offset u
-  // (−0.5..0.5 across the cell) the black web is ih*(1−2|u|) tall.
-  const n = Math.max(1, Math.round(len / (HALF * 2 + 2)));
+  // soft drop shadow on the sky behind
+  band(H, 6, [0, 0, 0, 0.3], 4);
+  band(H + 6, 4, [0, 0, 0, 0.15], 8);
+
+  // web (the shaded inside of the truss) and chords
+  band(TOP, H - TOP - BOT, web);
+  band(0, TOP, lite);
+  band(TOP - 1, 1, dark);
+  band(H - BOT, BOT, lite);
+  band(H - BOT, 1, dark);
+  band(0, 1, [255, 255, 255, 0.4]);            // catch-light on the walking surface
+
+  // diagonal struts: a zig-zag between the chords, one V per cell
+  const cell = 16;
+  const n = Math.max(1, Math.round(len / cell));
+  const strutW = 3;
+  const webTop = TOP, webBot = H - BOT;
   for (let i = 0; i < n; i++) {
-    const ax = g.x1 + dx * (i / n), bx = g.x1 + dx * ((i + 1) / n);
-    const ay = g.y1 + dy * (i / n), by = g.y1 + dy * ((i + 1) / n);
-    const cellW = bx - ax;
-    if (cellW < 3) continue;
-    const cols = Math.max(2, Math.round(cellW) - 2);
-    const w = (cellW - 2) / cols;
-    for (let k = 0; k < cols; k++) {
-      const u = (k + 0.5) / cols - 0.5;                 // −0.5 .. 0.5
-      const depth = ih * 0.72 * (1 - 2 * Math.abs(u));
-      if (depth < 1) continue;
-      const x = ax + 1 + (cellW - 2) * (k / cols);
-      const yMid = ay + (by - ay) * ((k + 0.5) / cols) + CHORD + ih / 2;
-      rect(x, yMid - depth / 2, w + 0.6, depth, web);
+    const t0 = i / n, t1 = (i + 0.5) / n, t2 = (i + 1) / n;
+    const [ax, ay] = at(t0, webTop), [bx, by] = at(t1, webBot), [cx, cy] = at(t2, webTop);
+    for (const [px, py, qx, qy] of [[ax, ay, bx, by], [bx, by, cx, cy]]) {
+      rotRect((px + qx) / 2, (py + qy) / 2, Math.hypot(qx - px, qy - py) + 1, strutW,
+        Math.atan2(qy - py, qx - px), body);
     }
   }
-  // bolt heads along both chords, plus a 1px specular line on the top edge
-  const boltLite = mix(girderLite, [255, 255, 255], 0.55);
-  for (let i = 0; i < n; i++) {
-    const t = (i + 0.5) / n;
-    const bx = g.x1 + dx * t, by = g.y1 + dy * t;
-    rect(bx - 1, by + 1, 2, 2, boltLite);
-    rect(bx - 1, by + 3, 2, 1, girderColor);
-    rect(bx - 1, by + H - CHORD + 1, 2, 2, boltLite);
-    rect(bx - 1, by + H - CHORD + 3, 2, 1, girderColor);
+  // bolts where struts meet the chords
+  const bolt = mix(lite, [255, 255, 255], 0.6);
+  for (let i = 0; i <= n; i++) {
+    const [tx, ty] = at(i / n, 1.5);
+    rect(tx - 1, ty, 2, 2, bolt);
+    if (i < n) {
+      const [ux, uy] = at((i + 0.5) / n, H - BOT + 1.5);
+      rect(ux - 1, uy, 2, 2, bolt);
+    }
   }
-  for (let i = 0; i <= steps; i++) {
-    rect(X(i) - HALF, Y(i), HALF * 2 + 1, 1, [255, 255, 255, 0.35]);
+  // end plates so a girder's ends look finished, not cut off
+  for (const [ex, ey] of [[g.x1, g.y1], [g.x2, g.y2]]) {
+    rect(ex - 1, ey, 3, H, dark);
+    rect(ex - 1, ey, 1, H, lite);
   }
 }
 
+/* Ladder: two rails and evenly spaced rungs. Ladders are drawn before the
+   girders, so the girder above covers the ladder's top end and the ladder
+   reads as passing up through it. Rungs are spaced from the bottom up, so
+   every ladder starts with a rung the same height above its floor. */
 function drawLadder(l) {
-  const stageTwo = activeLayout && activeLayout.style === 2;
-  const stageFour = activeLayout && activeLayout.style === 4;
-  const ladderColor = stageTwo ? [255, 196, 0] : stageFour ? [232, 232, 240] : COL.ladder;
-  const ladderDark = stageTwo ? [168, 112, 0] : stageFour ? [136, 144, 168] : COL.ladderDark;
-  const w = 22, rail = 3;
-  const yb = l.broken ? l.effBottom : l.yBottom;
-  const h = yb - l.yTop;
-  const c = l.broken ? COL.broken : ladderColor;
-  const cd = l.broken ? COL.broken : ladderDark;
-  // shadow cast to the lower right
-  rect(l.x - w / 2 + 3, l.yTop + 3, rail, h, [0, 0, 0, 0.3]);
-  rect(l.x + w / 2, l.yTop + 3, 2, h, [0, 0, 0, 0.3]);
-  rect(l.x - w / 2, l.yTop, rail, h, c);
-  rect(l.x + w / 2 - rail, l.yTop, rail, h, c);
-  rect(l.x - w / 2 + rail, l.yTop, 1, h, cd);
-  rect(l.x + w / 2 - rail - 1, l.yTop, 1, h, cd);
-  for (let y = l.yTop + 5; y < yb - 2; y += 9) {
-    rect(l.x - w / 2, y, w, 3, c);
-    rect(l.x - w / 2, y + 3, w, 1, cd);
+  const style = activeLayout ? activeLayout.style : 1;
+  const base = l.broken ? COL.broken
+    : style === 2 ? [255, 196, 0] : style === 4 ? [214, 220, 232] : COL.ladder;
+  const lite = mix(base, [255, 255, 255], 0.45);
+  const dark = mix(base, [0, 0, 0], 0.45);
+  const w = 22, rail = 3, RUNG = 9;
+  const top = l.yTop, bot = l.broken ? l.effBottom : l.yBottom;
+  const h = bot - top;
+  if (h <= 0) return;
+  const left = l.x - w / 2, right = l.x + w / 2 - rail;
+
+  // shadow, offset down-right
+  rect(left + 3, top + 3, rail, h, [0, 0, 0, 0.3]);
+  rect(right + 3, top + 3, rail, h, [0, 0, 0, 0.3]);
+  // rungs (behind the rails)
+  for (let y = bot - 6; y > top + 2; y -= RUNG) {
+    rect(left + rail, y + 3, w - rail * 2, 1, [0, 0, 0, 0.3]);
+    rect(left + rail, y, w - rail * 2, 3, base);
+    rect(left + rail, y, w - rail * 2, 1, lite);
   }
-  if (l.broken) {   // splintered ends
-    rect(l.x - w / 2 - 1, yb - 3, 4, 5, c);
-    rect(l.x + w / 2 - 2, yb - 5, 4, 4, c);
+  // rails: lit left edge, shaded right edge
+  for (const x of [left, right]) {
+    rect(x, top, rail, h, base);
+    rect(x, top, 1, h, lite);
+    rect(x + rail - 1, top, 1, h, dark);
+  }
+  if (l.broken) {   // splintered ends where the missing rungs were
+    rect(left - 1, bot - 2, rail + 1, 4, base);
+    rect(left + 1, bot + 2, 1, 2, base);
+    rect(right, bot - 4, rail + 1, 3, base);
+    rect(right + 2, bot - 1, 1, 3, base);
   }
 }
 
@@ -1939,6 +1990,8 @@ function updateElevators() {
 }
 function updateConveyors() {
   for (const belt of G.conveyors) {
+    // tread animation: centre belts scroll inward, others in their direction
+    belt.scroll = (belt.scroll || 0) + belt.speed * (belt.mode === 'center' ? 1 : belt.dir);
     if (belt.mode !== 'reverse') continue;
     belt.elapsed++;
     if (belt.elapsed >= belt.period) {
@@ -2598,10 +2651,6 @@ function drawHud() {
   drawText('BONUS', bx + 7, by + 4, HUD_CYAN, 2);
   const low = G.bonus <= 1000 && Math.floor(G.t * 4) % 2 === 0;
   drawText(String(G.bonus).padStart(4, '0'), bx + bw - 7 - 4 * 8, by + 2, low ? HUD_RED : COL.white, 2);
-  if (activeLayout.style === 2) {
-    const removed = G.rivets.filter(r => r.removed).length;
-    drawTextC('RIVETS ' + String(removed).padStart(2, '0') + '/08', 224, 65, [255, 196, 0], 2);
-  }
 
   // lives as little DK heads
   for (let i = 0; i < Math.max(0, G.lives - 1); i++) {
